@@ -21,12 +21,15 @@ canvas#c{width:100%;height:100%;display:block}
 button{font:inherit;color:#fff;background:#222;border:0;border-radius:99px;padding:10px 16px}
 button.on{background:#fff;color:#000}
 #shot{width:72px;height:72px;background:#fff;border:5px solid #555}
+.scroll{display:flex;gap:8px;overflow-x:auto;flex:none}.scroll button{flex:none;padding:8px 14px}
 #result{position:fixed;inset:0;background:#000;display:none;flex-direction:column;align-items:center;justify-content:center;gap:16px;padding:20px}
 #result img{max-width:100%;max-height:75%;border:6px solid #fff;-webkit-touch-callout:default}
 </style>
 </head>
 <body>
-<div id="stage"><div id="view"><canvas id="c" width="900" height="1200"></canvas><div id="box"></div><div id="msg">Tap Start camera</div></div></div>
+<div id="stage"><div id="view"><canvas id="c" width="600" height="800"></canvas><div id="box"></div><div id="msg">Tap Start camera</div></div></div>
+<div class="scroll" id="looks"></div>
+<div class="scroll" id="fx"></div>
 <div class="row" id="zooms"><button data-z="1" class="on">1x</button><button data-z="2">2x</button><button data-z="3">3x</button></div>
 <div class="row"><button id="find" disabled>Find a shot</button><button id="shot" aria-label="Take photo" disabled></button><button id="flip" disabled>Flip</button></div>
 <div class="row"><button id="start">Start camera</button></div>
@@ -34,7 +37,7 @@ button.on{background:#fff;color:#000}
 <script>
 const $=id=>document.getElementById(id), video=document.createElement('video');
 video.muted=true; video.playsInline=true;
-const c=$('c'), g=c.getContext('2d');
+const c=$('c'), g=c.getContext('2d',{willReadFrequently:true});
 let stream, facing='environment', view={x:.5,y:.5,z:1}, goal={...view}, found=null, blob, busy=false;
 
 async function start(){
@@ -53,6 +56,47 @@ function crop(v){
   const x=Math.min(Math.max(ox+v.x*bw-w/2,ox),ox+bw-w), y=Math.min(Math.max(oy+v.y*bh-h/2,oy),oy+bh-h);
   return [x,y,w,h];
 }
+// sat, contrast, lifted blacks, red, green, blue
+const LOOKS={Original:[1,1,0,1,1,1],Warm:[1.1,1.03,0,1.1,1.01,.88],Cool:[1,1.03,0,.9,1,1.12],Vivid:[1.45,1.15,0,1,1,1],
+Fade:[.75,.85,28,1,1,1.02],'Gold Film':[1.15,1.05,12,1.12,1.04,.82],'70s':[.8,.92,24,1.14,1,.76],Instant:[.85,.9,32,1.04,1.04,.95],
+'Teal Orange':[1.15,1.1,0,1,1,1],'B&W':[0,1.08,0,1,1,1],Noir:[0,1.45,0,1,1,1],Sepia:[0,.98,16,1.14,.98,.78]};
+let look='Original'; const fx={Grain:false,Vignette:false,'Date stamp':false};
+function grade(ctx,w,h){
+  const [s,k,lift,r,gr,bl]=LOOKS[look], to=look==='Teal Orange';
+  if(look!=='Original'||fx.Grain||fx.Vignette){
+    const im=ctx.getImageData(0,0,w,h), d=im.data, n=Math.max(1,Math.round(w/700)), noise=new Float32Array(Math.ceil(w/n));
+    for(let y=0,i=0;y<h;y++){
+      if(fx.Grain&&y%n===0) for(let j=0;j<noise.length;j++) noise[j]=(Math.random()-.5)*42;
+      const dy=(y/h-.5)**2;
+      for(let x=0;x<w;x++,i+=4){
+        const l=.3*d[i]+.59*d[i+1]+.11*d[i+2], v=fx.Vignette?1-((x/w-.5)**2+dy)*1.3:1, z=fx.Grain?noise[x/n|0]:0;
+        const t=to?(l-128)*.22:0;
+        for(let j=0;j<3;j++){
+          const m=j===0?r:j===1?gr:bl;
+          let p=((l+(d[i+j]-l)*s)*m-128)*k+128+(j===0?t:j===2?-t:0);
+          d[i+j]=(lift+p*(255-lift)/255)*v+z;
+        }
+      }
+    }
+    ctx.putImageData(im,0,0);
+  }
+  if(fx['Date stamp']){
+    const t=new Date();
+    ctx.save(); ctx.font='bold '+w*.045+'px Courier,monospace'; ctx.fillStyle='#ff9a2e'; ctx.textAlign='right';
+    ctx.shadowColor='#ff6a00'; ctx.shadowBlur=w*.01;
+    ctx.fillText(`'${String(t.getFullYear()).slice(2)} ${t.getMonth()+1} ${t.getDate()}`,w*.94,h*.95); ctx.restore();
+  }
+}
+for(const name in LOOKS){
+  const b=document.createElement('button'); b.textContent=name; b.className=name===look?'on':'';
+  b.onclick=()=>{look=name;[...$('looks').children].forEach(e=>e.classList.toggle('on',e===b));};
+  $('looks').append(b);
+}
+for(const name in fx){
+  const b=document.createElement('button'); b.textContent=name;
+  b.onclick=()=>b.classList.toggle('on',fx[name]=!fx[name]);
+  $('fx').append(b);
+}
 function draw(){
   if(video.videoWidth){
     for(const k of ['x','y','z']) view[k]+=(goal[k]-view[k])*.12;
@@ -60,6 +104,7 @@ function draw(){
     if(facing==='user'){g.translate(c.width,0);g.scale(-1,1);}
     g.drawImage(video,...crop(view),0,0,c.width,c.height);
     g.restore();
+    if(!busy) grade(g,c.width,c.height); // score the ungraded picture
   }
   requestAnimationFrame(draw);
 }
@@ -120,6 +165,7 @@ $('shot').onclick=()=>{
   const og=o.getContext('2d');
   if(facing==='user'){og.translate(o.width,0);og.scale(-1,1);}
   og.drawImage(video,x,y,w,h,0,0,o.width,o.height);
+  og.setTransform(1,0,0,1,0,0); grade(og,o.width,o.height);
   o.toBlob(b=>{blob=b; URL.revokeObjectURL($('photo').src); $('photo').src=URL.createObjectURL(b); $('result').style.display='flex';},'image/jpeg',.95);
 };
 $('save').onclick=async()=>{
